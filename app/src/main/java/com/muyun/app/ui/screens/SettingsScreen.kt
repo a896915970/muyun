@@ -362,7 +362,7 @@ fun ProxySettingsCard(vm: MainVm) {
                 fun proxyRow(key: String, title: String, state: String, isCs: Boolean, raw: String) {
                     val info = vm.proxies[key]
                     val running = info?.running == true
-                    val connecting = info != null && !running && info.phase.contains("连接")
+                    val connecting = info != null && !running && (info.phase.contains("连接") || info.phase.contains("反代启动"))
                     var portText by remember(key) { mutableStateOf(vm.savedProxyPort(key).toString()) }
                     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -432,6 +432,9 @@ fun ProxySettingsCard(vm: MainVm) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(line, color = if (info?.speedMbps != null) Green else Gray, fontSize = 10.sp)
                             }
+                        } else if (info?.error != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("失败：${info.error.take(100)}", color = Red, fontSize = 10.sp)
                         }
                         HorizontalDivider(color = Color(0xFF232A38), modifier = Modifier.padding(top = 8.dp))
                     }
@@ -460,9 +463,11 @@ fun ProxySettingsCard(vm: MainVm) {
 
 @Composable
 private fun CodespaceReverseDialog(vm: MainVm, target: ReverseTarget, onDismiss: () -> Unit) {
-    var jumpId by remember { mutableStateOf(vm.cfg.jumpHosts.firstOrNull()?.id.orEmpty()) }
-    var remotePort by remember { mutableStateOf("22022") }
-    var localPort by remember { mutableStateOf("1090") }
+    var jumpId by remember {
+        mutableStateOf(vm.savedCodespaceReverseJumpId().ifBlank { vm.cfg.jumpHosts.firstOrNull()?.id.orEmpty() })
+    }
+    var remotePort by remember { mutableStateOf(vm.savedCodespaceReverseRemotePort().toString()) }
+    var localPort by remember { mutableStateOf(vm.savedCodespaceReverseLocalPort().toString()) }
     val jump = vm.cfg.jumpHosts.firstOrNull { it.id == jumpId }
     val command = if (jump != null) {
         "ssh -J ${jump.user}@${jump.host}:${jump.port} -p $remotePort codespace@127.0.0.1 -D $localPort -N"

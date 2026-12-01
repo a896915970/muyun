@@ -2321,16 +2321,36 @@ class MainVm(app: Application) : AndroidViewModel(app) {
             proxies = proxies + (id to ProxyInfo(localPort, false, "失败", error = "未选择跳板"))
             return
         }
+        rememberCodespaceReverseParams(jumpId, remotePort, localPort)
         val entryId = id.substringBefore("|")
         val token = entry(entryId)?.secret ?: ""
         proxies = proxies + (id to ProxyInfo(localPort, false, "反代启动中…"))
         viewModelScope.launch(Dispatchers.IO) {
             val engine = SshEngine(app)
+            var runner: SshEngine? = null
             var acquiredJumpId: String? = null
             try {
-                val keyFile = Keys.ensure(app)
-                val pub = java.io.File(keyFile.parentFile, "id_rsa.pub").readText().trim()
-                // 1. relay 授权本机公钥（幂等）
+                // 1. Codespace 内生成 OpenSSH 格式密钥（ssh-keygen），并取回公钥
+                runner = SshEngine(app)
+                runner.connectCodespace(codespace, token, Keys.ensure(app))
+                val keyOut = runner.execCapture(
+                    """
+                    set -e
+                    echo XP_KEY_STEP_BEGIN
+                    mkdir -p ~/.ssh && chmod 700 ~/.ssh
+                    if ! ssh-keygen -y -f ~/.ssh/xp_relay_key >/dev/null 2>&1; then
+                      rm -f ~/.ssh/xp_relay_key ~/.ssh/xp_relay_key.pub
+                      ssh-keygen -t ed25519 -N '' -f ~/.ssh/xp_relay_key >/dev/null 2>&1
+                    fi
+                    echo XP_KEY_STEP_DONE
+                    cat ~/.ssh/xp_relay_key.pub
+                    """.trimIndent(), 20000
+                )
+                diag("codespace 反代密钥: ${keyOut.take(600)}")
+                val pub = Regex("""ssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/=]+""").find(keyOut)?.value
+                    ?: error("Codespace 生成密钥失败：${keyOut.take(300)}")
+
+                // 2. 把 Codespace 公钥安装到 relay
                 val relayAdmin = SshEngine(app)
                 try {
                     relayAdmin.connectPlain(jump.host, jump.port, jump.user, jump.password.takeIf { it.isNotBlank() })
@@ -2341,18 +2361,11 @@ class MainVm(app: Application) : AndroidViewModel(app) {
                     )
                 } finally { runCatching { relayAdmin.close() } }
 
-                // 2. Codespace 内启动反向隧道
-                val b64 = android.util.Base64.encodeToString(keyFile.readBytes(), android.util.Base64.NO_WRAP)
+                // 3. Codespace 内启动反向隧道
                 val relayDest = shQuote("${jump.user}@${jump.host}")
                 val script = """
                     set -e
-                    echo XP_STEP_BEGIN
-                    mkdir -p ~/.ssh
-                    base64 -d > ~/.ssh/xp_relay_key <<'EOS'
-                    $b64
-                    EOS
-                    chmod 600 ~/.ssh/xp_relay_key
-                    echo XP_STEP_KEY
+                    echo XP_REVERSE_BEGIN
                     nohup sh -c 'while true; do ssh -N -R 127.0.0.1:$remotePort:127.0.0.1:2222 -i "${'$'}HOME/.ssh/xp_relay_key" -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -o BatchMode=yes -p ${jump.port} $relayDest; sleep 5; done' > /tmp/xp-codespace-relay.log 2>&1 &
                     sleep 2
                     echo XP_REVERSE_STARTED
@@ -2360,33 +2373,27 @@ class MainVm(app: Application) : AndroidViewModel(app) {
                     cat /tmp/xp-codespace-relay.log 2>/dev/null || true
                     echo XP_REVERSE_LOG_END
                 """.trimIndent()
-                // 注意：Android 上没有本地 ssh 可执行文件，不能用 gh codespace ssh 普通模式。
-                // 这里用 gh --stdio + SSHJ 在 Codespace 内执行启动脚本。
-                val runner = SshEngine(app)
-                val out = try {
-                    runner.connectCodespace(codespace, token, keyFile)
-                    runner.execCapture(script, 30000)
-                } finally {
-                    runCatching { runner.close() }
-                }
+                val out = runner.execCapture(script, 30000)
                 diag("codespace 反代启动: ${out.take(1200)}")
                 if (!out.contains("XP_REVERSE_STARTED")) error("反代启动失败：${out.take(500)}")
+                runCatching { runner?.close() }
+                runner = null
 
-                // 3. relay -> Codespace sshd
+                // 4. relay -> Codespace sshd
                 val jumpEngine = acquireJumpEngine(jump.id)
                 acquiredJumpId = jump.id
                 proxyJumpUsed[id] = jump.id
-                engine.connectViaKey(jumpEngine, "127.0.0.1", remotePort, "codespace", keyFile)
+                engine.connectViaKey(jumpEngine, "127.0.0.1", remotePort, "codespace", java.io.File(app.filesDir, "ssh/id_rsa"))
 
-                // 4. 本地 SOCKS5
+                // 5. 本地 SOCKS5
                 val socks = Socks5Server(localPort, engine)
                 socks.start()
                 runtimes[id] = engine to socks
-                proxyJumpUsed[id] = jump.id
                 syncService()
                 val ip = runCatching { exitIp(localPort) }.getOrNull()
                 proxies = proxies + (id to ProxyInfo(localPort, true, "反代运行中", exitIp = ip))
             } catch (t: Throwable) {
+                runCatching { runner?.close() }
                 runCatching { engine.close() }
                 proxyJumpUsed.remove(id)
                 releaseProxyJump(acquiredJumpId)
@@ -2394,6 +2401,17 @@ class MainVm(app: Application) : AndroidViewModel(app) {
                 diag("codespace 反代失败: ${t.javaClass.simpleName}: ${t.message}")
             }
         }
+    }
+
+    fun savedCodespaceReverseJumpId(): String = proxyPortPrefs().getString("cs_rev_jump", "").orEmpty()
+    fun savedCodespaceReverseRemotePort(): Int = proxyPortPrefs().getInt("cs_rev_remote", 22022)
+    fun savedCodespaceReverseLocalPort(): Int = proxyPortPrefs().getInt("cs_rev_local", 1090)
+    fun rememberCodespaceReverseParams(jumpId: String, remotePort: Int, localPort: Int) {
+        proxyPortPrefs().edit()
+            .putString("cs_rev_jump", jumpId)
+            .putInt("cs_rev_remote", remotePort)
+            .putInt("cs_rev_local", localPort)
+            .apply()
     }
 
     private fun shQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
