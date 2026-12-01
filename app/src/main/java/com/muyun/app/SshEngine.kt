@@ -413,6 +413,23 @@ class SshEngine(private val ctx: Context) {
         }.getOrDefault("")
     }
 
+    /** 带 stdout/stderr/退出码的诊断执行，用于排查远程脚本问题 */
+    fun execCapture(cmd: String, timeoutMs: Int = 30000): String {
+        val c = client ?: return "EXCEPTION: SSH client is null"
+        return try {
+            c.startSession().use { s ->
+                val ch = s.exec(cmd)
+                val out = ch.inputStream.bufferedReader().readText()
+                val err = ch.errorStream.bufferedReader().readText()
+                runCatching { ch.join(timeoutMs.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS) }
+                val code = runCatching { ch.exitStatus }.getOrNull()
+                "STDOUT:\n$out\nSTDERR:\n$err\nEXIT:$code"
+            }
+        } catch (t: Throwable) {
+            "EXCEPTION: ${t.javaClass.simpleName}: ${t.message}"
+        }
+    }
+
     fun close() {
         runCatching { client?.disconnect() }
         runCatching { proc?.destroy() }

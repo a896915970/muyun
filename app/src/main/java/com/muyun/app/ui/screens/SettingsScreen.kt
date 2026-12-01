@@ -405,11 +405,10 @@ fun ProxySettingsCard(vm: MainVm) {
                                 },
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                             ) { Text(if (running) "关闭" else if (connecting) "启动中…" else "开启", fontSize = 12.sp) }
-                            if (running) {
-                                OutlinedButton(
-                                    onClick = { vm.testProxy(key) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                ) { Text("测速", fontSize = 12.sp) }
+                            if (!isCs) {
+                                JumpPickerCompact(vm, vm.entryJumpIdForProxy(key)) {
+                                    vm.updateEntryField(key.substringBefore("|"), "jump", it)
+                                }
                             }
                             if (isCs && !running && !connecting) {
                                 OutlinedButton(
@@ -417,11 +416,12 @@ fun ProxySettingsCard(vm: MainVm) {
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                 ) { Text("反代", fontSize = 12.sp) }
                             }
-                        }
-                        if (!isCs) {
-                            Spacer(Modifier.height(6.dp))
-                            JumpPickerCompact(vm, vm.entryJumpIdForProxy(key)) {
-                                vm.updateEntryField(key.substringBefore("|"), "jump", it)
+                            Spacer(Modifier.weight(1f))
+                            if (running) {
+                                OutlinedButton(
+                                    onClick = { vm.testProxy(key) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) { Text("测速", fontSize = 12.sp) }
                             }
                         }
                         if (running) {
@@ -517,7 +517,7 @@ fun JumpPickerCompact(vm: MainVm?, value: String, onChange: (String) -> Unit) {
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
         ) {
             val label = cur?.label?.ifBlank { cur.host }
-            Text(if (label == null) "跳板" else "跳板 · $label", fontSize = 11.sp)
+            Text(label ?: "跳板", fontSize = 11.sp)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(text = { Text("不使用（直连）", fontSize = 12.sp) }, onClick = { onChange(""); open = false })

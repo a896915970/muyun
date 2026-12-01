@@ -2346,28 +2346,32 @@ class MainVm(app: Application) : AndroidViewModel(app) {
                 val relayDest = shQuote("${jump.user}@${jump.host}")
                 val script = """
                     set -e
+                    echo XP_STEP_BEGIN
                     mkdir -p ~/.ssh
                     base64 -d > ~/.ssh/xp_relay_key <<'EOS'
                     $b64
                     EOS
                     chmod 600 ~/.ssh/xp_relay_key
+                    echo XP_STEP_KEY
                     pkill -f 'xp-codespace-relay' 2>/dev/null || true
                     nohup sh -c 'while true; do ssh -N -R 127.0.0.1:$remotePort:127.0.0.1:2222 -i "${'$'}HOME/.ssh/xp_relay_key" -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -o BatchMode=yes -p ${jump.port} $relayDest; sleep 5; done' > /tmp/xp-codespace-relay.log 2>&1 &
                     sleep 2
                     echo XP_REVERSE_STARTED
-                    tail -5 /tmp/xp-codespace-relay.log 2>/dev/null || true
+                    echo XP_REVERSE_LOG_BEGIN
+                    cat /tmp/xp-codespace-relay.log 2>/dev/null || true
+                    echo XP_REVERSE_LOG_END
                 """.trimIndent()
                 // 注意：Android 上没有本地 ssh 可执行文件，不能用 gh codespace ssh 普通模式。
                 // 这里用 gh --stdio + SSHJ 在 Codespace 内执行启动脚本。
                 val runner = SshEngine(app)
                 val out = try {
                     runner.connectCodespace(codespace, token, keyFile)
-                    runner.exec(script, 30000)
+                    runner.execCapture(script, 30000)
                 } finally {
                     runCatching { runner.close() }
                 }
-                diag("codespace 反代启动: ${out.take(300)}")
-                if (!out.contains("XP_REVERSE_STARTED")) error("反代启动失败：${out.take(180)}")
+                diag("codespace 反代启动: ${out.take(1200)}")
+                if (!out.contains("XP_REVERSE_STARTED")) error("反代启动失败：${out.take(500)}")
 
                 // 3. relay -> Codespace sshd
                 val jumpEngine = acquireJumpEngine(jump.id)
