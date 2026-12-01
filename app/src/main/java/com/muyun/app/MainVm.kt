@@ -24,6 +24,8 @@ data class ProxyInfo(
     val error: String? = null,
     val latencyMs: Long? = null,
     val speedMbps: Double? = null,
+    /** 实际经过的跳板名；null = 直连出口 */
+    val viaJump: String? = null,
 )
 
 data class AiMsg(val role: String, val content: String)
@@ -2288,7 +2290,10 @@ class MainVm(app: Application) : AndroidViewModel(app) {
                 runtimes[id] = engine to socks
                 syncService()
                 val ip = runCatching { exitIp(port) }.getOrNull()
-                proxies = proxies + (id to ProxyInfo(port, true, "运行中", exitIp = ip))
+                val via = entry(id.substringBefore("|"))?.jumpId?.takeIf { it.isNotBlank() }?.let { jid ->
+                    cfg.jumpHosts.firstOrNull { it.id == jid }?.label?.ifBlank { cfg.jumpHosts.first { j -> j.id == jid }.host }
+                }
+                proxies = proxies + (id to ProxyInfo(port, true, "运行中", exitIp = ip, viaJump = via))
             } catch (t: Throwable) {
                 runCatching { engine.close() }
                 proxyJumpUsed.remove(id)
@@ -2391,7 +2396,8 @@ class MainVm(app: Application) : AndroidViewModel(app) {
                 runtimes[id] = engine to socks
                 syncService()
                 val ip = runCatching { exitIp(localPort) }.getOrNull()
-                proxies = proxies + (id to ProxyInfo(localPort, true, "反代运行中", exitIp = ip))
+                val via = jump.label.ifBlank { jump.host }
+                proxies = proxies + (id to ProxyInfo(localPort, true, "反代运行中", exitIp = ip, viaJump = via))
             } catch (t: Throwable) {
                 runCatching { runner?.close() }
                 runCatching { engine.close() }

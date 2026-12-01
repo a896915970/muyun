@@ -370,7 +370,7 @@ fun ProxySettingsCard(vm: MainVm) {
                                 Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 Text(
                                     state + " · " + when {
-                                        running -> "127.0.0.1:${info?.port}"
+                                        running -> "127.0.0.1:${info?.port}" + (info.viaJump?.let { " · 经跳板 $it" } ?: "")
                                         connecting -> "正在建立隧道…"
                                         else -> "未开启"
                                     },
@@ -426,6 +426,7 @@ fun ProxySettingsCard(vm: MainVm) {
                         }
                         if (running) {
                             val line = (info?.exitIp?.let { "出口 $it" } ?: "出口 -") +
+                                (info?.viaJump?.let { " · 经跳板 $it" } ?: "") +
                                 (info?.latencyMs?.let { " · ${it}ms" } ?: "") +
                                 (info?.speedMbps?.let { " · ${"%.1f".format(it)} Mbps" } ?: "")
                             if (line.isNotBlank()) {
