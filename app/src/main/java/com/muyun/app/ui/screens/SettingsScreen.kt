@@ -335,54 +335,77 @@ fun ProxySettingsCard(vm: MainVm) {
         modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("🌐 幽径", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
-                    modifier = Modifier.weight(1f).clickable { expanded = !expanded })
+                Column(Modifier.weight(1f).clickable { expanded = !expanded }) {
+                    Text("🌐 幽径", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text("出口节点 + 可选跳板 · SSH direct-tcpip", color = Gray, fontSize = 10.sp)
+                }
                 TextButton({ expanded = !expanded }) { Text(if (expanded) "收起" else "展开", fontSize = 11.sp) }
             }
             if (expanded) {
-                Text("只看已开机设备 · 隧道走 SSH direct-tcpip", color = Gray, fontSize = 10.sp)
+                Spacer(Modifier.height(8.dp))
                 @Composable
-                fun proxyRow(
-                    key: String, title: String, state: String, isCs: Boolean, raw: String
-                ) {
+                fun proxyRow(key: String, title: String, state: String, isCs: Boolean, raw: String) {
                     val info = vm.proxies[key]
                     val running = info?.running == true
                     var portText by remember(key) { mutableStateOf(vm.savedProxyPort(key).toString()) }
-                    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(title, color = Color.White, fontSize = 13.sp)
+                                Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 Text(
-                                    state + " · " + (if (running) "端口 ${info?.port}" else "未开启") +
-                                        (vm.proxyJumpLabelFor(key)?.let { " · 经跳板 $it" } ?: ""),
-                                    color = Gray, fontSize = 10.sp)
+                                    state + " · " + if (running) "127.0.0.1:${info?.port}" else "未开启",
+                                    color = Gray, fontSize = 10.sp
+                                )
                             }
-                            OutlinedTextField(portText, { portText = it.filter { c -> c.isDigit() }.take(5) },
+                            Box(Modifier.size(8.dp).background(if (running) Green else Gray, RoundedCornerShape(50)))
+                            Spacer(Modifier.width(5.dp))
+                            Text(if (running) "运行中" else "未开启", color = if (running) Green else Gray, fontSize = 10.sp)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                portText, { portText = it.filter { c -> c.isDigit() }.take(5) },
                                 label = { Text("端口", fontSize = 9.sp) }, singleLine = true,
-                                modifier = Modifier.width(78.dp),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                            TextButton({
-                                if (running) vm.stopProxy(key)
-                                else vm.startProxy(key, title, isCs, raw, portText.toIntOrNull())
-                            }) { Text(if (running) "关闭" else "开启", fontSize = 11.sp) }
+                                enabled = !running,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.width(92.dp)
+                            )
+                            Button(
+                                onClick = {
+                                    if (running) vm.stopProxy(key)
+                                    else vm.startProxy(key, title, isCs, raw, portText.toIntOrNull())
+                                },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) { Text(if (running) "关闭" else "开启", fontSize = 12.sp) }
+                            if (running) {
+                                OutlinedButton(
+                                    onClick = { vm.testProxy(key) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) { Text("测速", fontSize = 12.sp) }
+                            }
                         }
                         if (!isCs) {
-                            JumpPicker(vm, vm.entryJumpIdForProxy(key)) {
-                                vm.updateEntryField(key.substringBefore("|"), "jump", it)
+                            Spacer(Modifier.height(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("跳板", color = Gray, fontSize = 10.sp)
+                                Spacer(Modifier.width(6.dp))
+                                JumpPickerCompact(vm, vm.entryJumpIdForProxy(key)) {
+                                    vm.updateEntryField(key.substringBefore("|"), "jump", it)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Text(if (running) "经 ${vm.proxyJumpLabelFor(key) ?: "直连"}" else "", color = Gray, fontSize = 10.sp)
                             }
                         }
                         if (running) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton({ vm.testProxy(key) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                                    Text("测速", fontSize = 11.sp)
-                                }
-                                Text(
-                                    (info?.exitIp?.let { "出口 $it" } ?: "出口 -") +
-                                        (info?.latencyMs?.let { " · ${it}ms" } ?: "") +
-                                        (info?.speedMbps?.let { " · ${"%.1f".format(it)} Mbps" } ?: ""),
-                                    color = if (info?.speedMbps != null) Green else Gray, fontSize = 10.sp)
+                            val line = (info?.exitIp?.let { "出口 $it" } ?: "出口 -") +
+                                (info?.latencyMs?.let { " · ${it}ms" } ?: "") +
+                                (info?.speedMbps?.let { " · ${"%.1f".format(it)} Mbps" } ?: "")
+                            if (line.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(line, color = if (info?.speedMbps != null) Green else Gray, fontSize = 10.sp)
                             }
                         }
+                        HorizontalDivider(color = Color(0xFF232A38), modifier = Modifier.padding(top = 8.dp))
                     }
                 }
                 vm.spaces.filter { c ->
@@ -394,6 +417,30 @@ fun ProxySettingsCard(vm: MainVm) {
                 vm.machines.filter { it.canSsh && it.vcus_safe() }.forEach { m ->
                     proxyRow(m.id, m.name, m.state, false, m.id.substringAfter("|"))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun JumpPickerCompact(vm: MainVm?, value: String, onChange: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val hosts = vm?.cfg?.jumpHosts ?: emptyList()
+    val cur = hosts.firstOrNull { it.id == value }
+    Box {
+        OutlinedButton(
+            onClick = { open = true },
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+        ) { Text(cur?.label?.ifBlank { cur.host } ?: "直连", fontSize = 11.sp) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("不使用（直连）", fontSize = 12.sp) }, onClick = { onChange(""); open = false })
+            if (hosts.isEmpty()) {
+                DropdownMenuItem(text = { Text("（还没有跳板机）", fontSize = 11.sp) }, onClick = { open = false })
+            }
+            hosts.forEach { j ->
+                DropdownMenuItem(
+                    text = { Text("${j.label.ifBlank { j.host }}  ·  ${j.host}:${j.port}", fontSize = 12.sp) },
+                    onClick = { onChange(j.id); open = false })
             }
         }
     }
