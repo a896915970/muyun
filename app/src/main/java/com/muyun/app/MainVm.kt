@@ -2357,7 +2357,15 @@ class MainVm(app: Application) : AndroidViewModel(app) {
                     echo XP_REVERSE_STARTED
                     tail -5 /tmp/xp-codespace-relay.log 2>/dev/null || true
                 """.trimIndent()
-                val out = Gh.runScript(app, token, keyFile, codespace, script)
+                // 注意：Android 上没有本地 ssh 可执行文件，不能用 gh codespace ssh 普通模式。
+                // 这里用 gh --stdio + SSHJ 在 Codespace 内执行启动脚本。
+                val runner = SshEngine(app)
+                val out = try {
+                    runner.connectCodespace(codespace, token, keyFile)
+                    runner.exec(script, 30000)
+                } finally {
+                    runCatching { runner.close() }
+                }
                 diag("codespace 反代启动: ${out.take(300)}")
                 if (!out.contains("XP_REVERSE_STARTED")) error("反代启动失败：${out.take(180)}")
 

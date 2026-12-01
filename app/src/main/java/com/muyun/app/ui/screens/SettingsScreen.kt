@@ -420,14 +420,8 @@ fun ProxySettingsCard(vm: MainVm) {
                         }
                         if (!isCs) {
                             Spacer(Modifier.height(6.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("跳板", color = Gray, fontSize = 10.sp)
-                                Spacer(Modifier.width(6.dp))
-                                JumpPickerCompact(vm, vm.entryJumpIdForProxy(key)) {
-                                    vm.updateEntryField(key.substringBefore("|"), "jump", it)
-                                }
-                                Spacer(Modifier.weight(1f))
-                                Text(if (running) "经 ${vm.proxyJumpLabelFor(key) ?: "直连"}" else "", color = Gray, fontSize = 10.sp)
+                            JumpPickerCompact(vm, vm.entryJumpIdForProxy(key)) {
+                                vm.updateEntryField(key.substringBefore("|"), "jump", it)
                             }
                         }
                         if (running) {
@@ -521,7 +515,10 @@ fun JumpPickerCompact(vm: MainVm?, value: String, onChange: (String) -> Unit) {
         OutlinedButton(
             onClick = { open = true },
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-        ) { Text(cur?.label?.ifBlank { cur.host } ?: "直连", fontSize = 11.sp) }
+        ) {
+            val label = cur?.label?.ifBlank { cur.host }
+            Text(if (label == null) "跳板" else "跳板 · $label", fontSize = 11.sp)
+        }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(text = { Text("不使用（直连）", fontSize = 12.sp) }, onClick = { onChange(""); open = false })
             if (hosts.isEmpty()) {
