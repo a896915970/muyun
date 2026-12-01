@@ -172,12 +172,8 @@ class SshEngine(private val ctx: Context) {
         client = c
     }
 
-    /** 连接到普通 SSH 主机 */
-    fun connectPlain(host: String, port: Int, user: String, password: String?) {
-        val c = newClient()
-        c.connectTimeout = 25_000
-        c.connect(host, port)
-        optimize(c)
+    /** 认证：密码 / keyboard-interactive / none / 本地私钥兜底 */
+    private fun authenticate(c: SSHClient, user: String, password: String?) {
         if (!password.isNullOrBlank()) {
             // 同时支持 password 和 keyboard-interactive（很多 VPS 只开后者）
             val finder = object : PasswordFinder {
@@ -194,6 +190,31 @@ class SshEngine(private val ctx: Context) {
                 if (key.exists()) c.authPublickey(user, PKCS8KeyFile().apply { init(key) }) else throw t
             }
         }
+    }
+
+    /** 连接到普通 SSH 主机 */
+    fun connectPlain(host: String, port: Int, user: String, password: String?) {
+        val c = newClient()
+        c.connectTimeout = 25_000
+        c.connect(host, port)
+        optimize(c)
+        authenticate(c, user, password)
+        client = c
+    }
+
+    /**
+     * 经已有跳板 SSH 连接出口节点：
+     *   手机 -> 跳板 SSH -> direct-tcpip -> 出口 SSH
+     * 之后本引擎的 direct-tcpip / SFTP / exec 都从出口出去。
+     */
+    fun connectVia(jump: SshEngine, host: String, port: Int, user: String, password: String?) {
+        val jumpClient = jump.client ?: error("跳板未连接")
+        val direct: DirectConnection = jumpClient.newDirectConnection(host, port)
+        val c = newClient()
+        c.connectTimeout = 25_000
+        c.connectVia(direct)
+        optimize(c)
+        authenticate(c, user, password)
         client = c
     }
 

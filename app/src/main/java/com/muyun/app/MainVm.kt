@@ -1443,6 +1443,10 @@ class MainVm(app: Application) : AndroidViewModel(app) {
     private class JumpTunnel(val engine: SshEngine, val socks: Socks5Server, val port: Int)
 
     private val jumpTunnels = mutableMapOf<String, JumpTunnel>()
+    /** 幽径正在使用的跳板引用计数：避免 HTTP 请求结束 releaseJumpFor 时误关代理链路 */
+    private val proxyJumpRefs = mutableMapOf<String, Int>()
+    /** 某个幽径实际使用的跳板（防止运行中改配置后释放错跳板） */
+    private val proxyJumpUsed = mutableMapOf<String, String>()
 
     /** 状态监视器（重构 2.2 抽出） */
     private val statusMonitor: StatusMonitor by lazy {
@@ -1492,6 +1496,10 @@ class MainVm(app: Application) : AndroidViewModel(app) {
     fun releaseJumpFor(e: Entry?) {
         val id = e?.jumpId ?: return
         if (id.isBlank()) return
+        if ((proxyJumpRefs[id] ?: 0) > 0) {
+            diag("跳板仍被幽径使用，暂时保留：${cfg.jumpHosts.firstOrNull { it.id == id }?.label ?: id}")
+            return
+        }
         // 同一跳板被左右栏/多账号共用时，这里简单关闭，下次请求再重连
         runCatching { closeJumpTunnel(id) }
         diag("跳板已断开（请求结束）：${cfg.jumpHosts.firstOrNull { it.id == id }?.label ?: id}")
@@ -1503,6 +1511,44 @@ class MainVm(app: Application) : AndroidViewModel(app) {
             runCatching { it.engine.close() }
         }
     }
+
+    /** 为幽径获取可复用的跳板 SSH 引擎，并增加引用计数 */
+    private fun acquireProxyJump(e: Entry): SshEngine {
+        val id = e.jumpId
+        if (id.isBlank()) error("未配置跳板")
+        val jh = cfg.jumpHosts.firstOrNull { it.id == id } ?: error("跳板不存在")
+        // 复用现有跳板隧道（含健康检查和重试）
+        jumpProxyById(id) ?: error("跳板不可用：${jh.label.ifBlank { jh.host }}")
+        val engine = jumpTunnels[id]?.engine ?: error("跳板隧道未建立")
+        proxyJumpRefs[id] = (proxyJumpRefs[id] ?: 0) + 1
+        diag("幽径绑定跳板：${jh.label.ifBlank { jh.host }} refs=${proxyJumpRefs[id]}")
+        return engine
+    }
+
+    private fun releaseProxyJump(id: String?) {
+        if (id.isNullOrBlank()) return
+        val n = (proxyJumpRefs[id] ?: 1) - 1
+        if (n <= 0) {
+            proxyJumpRefs.remove(id)
+            closeJumpTunnel(id)
+            diag("幽径释放跳板：$id")
+        } else {
+            proxyJumpRefs[id] = n
+            diag("幽径释放跳板：$id refs=$n")
+        }
+    }
+
+    /** 幽径卡片显示当前绑定的跳板名 */
+    fun proxyJumpLabelFor(proxyId: String): String? {
+        val e = entry(proxyId.substringBefore("|")) ?: return null
+        if (e.jumpId.isBlank()) return null
+        val j = cfg.jumpHosts.firstOrNull { it.id == e.jumpId } ?: return null
+        return j.label.ifBlank { j.host }
+    }
+
+    /** 幽径快速切换跳板时读取当前绑定 */
+    fun entryJumpIdForProxy(proxyId: String): String =
+        entry(proxyId.substringBefore("|"))?.jumpId.orEmpty()
 
     /** 为账号取跳板代理：首次使用时建立 SSH 隧道并缓存 */
     private fun jumpProxy(e: Entry?): java.net.Proxy? = jumpProxyById(e?.jumpId)
@@ -2145,11 +2191,13 @@ class MainVm(app: Application) : AndroidViewModel(app) {
     fun stopProxy(id: String) {
         val rt = runtimes.remove(id)
         proxies = proxies - id
+        val jumpId = proxyJumpUsed.remove(id) ?: entry(id.substringBefore("|"))?.jumpId
         viewModelScope.launch(Dispatchers.IO) {
             rt?.let { (en, sk) ->
                 runCatching { sk.stop() }
                 runCatching { en.close() }
             }
+            releaseProxyJump(jumpId)
             maybeStopService()
         }
     }
@@ -2216,6 +2264,7 @@ class MainVm(app: Application) : AndroidViewModel(app) {
         proxies = proxies + (id to ProxyInfo(port, false, "连接中…"))
         viewModelScope.launch(Dispatchers.IO) {
             val engine = SshEngine(app)
+            var acquiredJumpId: String? = null
             try {
                 if (isCodespace) {
                     val entryId = id.substringBefore("|")
@@ -2224,7 +2273,14 @@ class MainVm(app: Application) : AndroidViewModel(app) {
                 } else {
                     val entryId = id.substringBefore("|")
                     val e = entry(entryId) ?: error("账号不存在")
-                    engine.connectPlain(e.host, e.port, e.user, sshPasswordOf(e))
+                    if (e.jumpId.isNotBlank()) {
+                        val jumpEngine = acquireProxyJump(e)
+                        acquiredJumpId = e.jumpId
+                        proxyJumpUsed[id] = e.jumpId
+                        engine.connectVia(jumpEngine, e.host, e.port, e.user, sshPasswordOf(e))
+                    } else {
+                        engine.connectPlain(e.host, e.port, e.user, sshPasswordOf(e))
+                    }
                 }
                 val socks = Socks5Server(port, engine)
                 socks.start()
@@ -2234,6 +2290,8 @@ class MainVm(app: Application) : AndroidViewModel(app) {
                 proxies = proxies + (id to ProxyInfo(port, true, "运行中", exitIp = ip))
             } catch (t: Throwable) {
                 runCatching { engine.close() }
+                proxyJumpUsed.remove(id)
+                releaseProxyJump(acquiredJumpId)
                 proxies = proxies + (id to ProxyInfo(port, false, "失败", error = t.message))
             }
         }

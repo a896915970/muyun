@@ -353,7 +353,8 @@ fun ProxySettingsCard(vm: MainVm) {
                             Column(Modifier.weight(1f)) {
                                 Text(title, color = Color.White, fontSize = 13.sp)
                                 Text(
-                                    state + " · " + (if (running) "端口 ${info?.port}" else "未开启"),
+                                    state + " · " + (if (running) "端口 ${info?.port}" else "未开启") +
+                                        (vm.proxyJumpLabelFor(key)?.let { " · 经跳板 $it" } ?: ""),
                                     color = Gray, fontSize = 10.sp)
                             }
                             OutlinedTextField(portText, { portText = it.filter { c -> c.isDigit() }.take(5) },
@@ -364,6 +365,11 @@ fun ProxySettingsCard(vm: MainVm) {
                                 if (running) vm.stopProxy(key)
                                 else vm.startProxy(key, title, isCs, raw, portText.toIntOrNull())
                             }) { Text(if (running) "关闭" else "开启", fontSize = 11.sp) }
+                        }
+                        if (!isCs) {
+                            JumpPicker(vm, vm.entryJumpIdForProxy(key)) {
+                                vm.updateEntryField(key.substringBefore("|"), "jump", it)
+                            }
                         }
                         if (running) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
