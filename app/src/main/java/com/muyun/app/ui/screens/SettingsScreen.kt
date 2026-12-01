@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -330,14 +331,25 @@ fun AliyunRegionPicker(value: String, onChange: (String) -> Unit) {
 
 @Composable
 fun ProxySettingsCard(vm: MainVm) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val runningCount = vm.proxies.count { it.value.running }
+    val startingCount = vm.proxies.count { !it.value.running && it.value.phase.contains("连接") }
+    val summary = buildList {
+        if (runningCount > 0) add("运行中 $runningCount")
+        if (startingCount > 0) add("启动中 $startingCount")
+    }.joinToString(" · ")
     Card(colors = CardDefaults.cardColors(containerColor = CardBg), shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).clickable { expanded = !expanded }) {
                     Text("🌐 幽径", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Text("出口节点 + 可选跳板 · SSH direct-tcpip", color = Gray, fontSize = 10.sp)
+                    Text(
+                        if (summary.isBlank()) "出口节点 + 可选跳板 · SSH direct-tcpip"
+                        else summary + " · 收起不会中断",
+                        color = if (runningCount > 0) Green else if (startingCount > 0) Color(0xFFFBBF24) else Gray,
+                        fontSize = 10.sp
+                    )
                 }
                 TextButton({ expanded = !expanded }) { Text(if (expanded) "收起" else "展开", fontSize = 11.sp) }
             }
@@ -347,19 +359,31 @@ fun ProxySettingsCard(vm: MainVm) {
                 fun proxyRow(key: String, title: String, state: String, isCs: Boolean, raw: String) {
                     val info = vm.proxies[key]
                     val running = info?.running == true
+                    val connecting = info != null && !running && info.phase.contains("连接")
                     var portText by remember(key) { mutableStateOf(vm.savedProxyPort(key).toString()) }
                     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 Text(
-                                    state + " · " + if (running) "127.0.0.1:${info?.port}" else "未开启",
+                                    state + " · " + when {
+                                        running -> "127.0.0.1:${info?.port}"
+                                        connecting -> "正在建立隧道…"
+                                        else -> "未开启"
+                                    },
                                     color = Gray, fontSize = 10.sp
                                 )
                             }
-                            Box(Modifier.size(8.dp).background(if (running) Green else Gray, RoundedCornerShape(50)))
+                            Box(Modifier.size(8.dp).background(
+                                when { running -> Green; connecting -> Color(0xFFFBBF24); else -> Gray },
+                                RoundedCornerShape(50)
+                            ))
                             Spacer(Modifier.width(5.dp))
-                            Text(if (running) "运行中" else "未开启", color = if (running) Green else Gray, fontSize = 10.sp)
+                            Text(
+                                when { running -> "运行中"; connecting -> "启动中"; else -> "未开启" },
+                                color = when { running -> Green; connecting -> Color(0xFFFBBF24); else -> Gray },
+                                fontSize = 10.sp
+                            )
                         }
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -371,12 +395,13 @@ fun ProxySettingsCard(vm: MainVm) {
                                 modifier = Modifier.width(92.dp)
                             )
                             Button(
+                                enabled = !connecting,
                                 onClick = {
                                     if (running) vm.stopProxy(key)
                                     else vm.startProxy(key, title, isCs, raw, portText.toIntOrNull())
                                 },
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                            ) { Text(if (running) "关闭" else "开启", fontSize = 12.sp) }
+                            ) { Text(if (running) "关闭" else if (connecting) "启动中…" else "开启", fontSize = 12.sp) }
                             if (running) {
                                 OutlinedButton(
                                     onClick = { vm.testProxy(key) },
