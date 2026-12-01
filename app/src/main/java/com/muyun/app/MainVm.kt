@@ -2353,7 +2353,6 @@ class MainVm(app: Application) : AndroidViewModel(app) {
                     EOS
                     chmod 600 ~/.ssh/xp_relay_key
                     echo XP_STEP_KEY
-                    pkill -f 'xp-codespace-relay' 2>/dev/null || true
                     nohup sh -c 'while true; do ssh -N -R 127.0.0.1:$remotePort:127.0.0.1:2222 -i "${'$'}HOME/.ssh/xp_relay_key" -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -o BatchMode=yes -p ${jump.port} $relayDest; sleep 5; done' > /tmp/xp-codespace-relay.log 2>&1 &
                     sleep 2
                     echo XP_REVERSE_STARTED
