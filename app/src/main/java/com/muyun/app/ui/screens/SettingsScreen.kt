@@ -329,9 +329,12 @@ fun AliyunRegionPicker(value: String, onChange: (String) -> Unit) {
     }
 }
 
+private data class ReverseTarget(val proxyId: String, val title: String, val codespace: String)
+
 @Composable
 fun ProxySettingsCard(vm: MainVm) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    var reverseTarget by remember { mutableStateOf<ReverseTarget?>(null) }
     val runningCount = vm.proxies.count { it.value.running }
     val startingCount = vm.proxies.count { !it.value.running && it.value.phase.contains("连接") }
     val summary = buildList {
@@ -408,6 +411,12 @@ fun ProxySettingsCard(vm: MainVm) {
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                 ) { Text("测速", fontSize = 12.sp) }
                             }
+                            if (isCs && !running && !connecting) {
+                                OutlinedButton(
+                                    onClick = { reverseTarget = ReverseTarget(key, title, raw) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) { Text("反代", fontSize = 12.sp) }
+                            }
                         }
                         if (!isCs) {
                             Spacer(Modifier.height(6.dp))
@@ -445,6 +454,62 @@ fun ProxySettingsCard(vm: MainVm) {
             }
         }
     }
+
+    reverseTarget?.let { target ->
+        CodespaceReverseDialog(
+            vm = vm,
+            target = target,
+            onDismiss = { reverseTarget = null },
+        )
+    }
+}
+
+@Composable
+private fun CodespaceReverseDialog(vm: MainVm, target: ReverseTarget, onDismiss: () -> Unit) {
+    var jumpId by remember { mutableStateOf(vm.cfg.jumpHosts.firstOrNull()?.id.orEmpty()) }
+    var remotePort by remember { mutableStateOf("22022") }
+    var localPort by remember { mutableStateOf("1090") }
+    val jump = vm.cfg.jumpHosts.firstOrNull { it.id == jumpId }
+    val command = if (jump != null) {
+        "ssh -J ${jump.user}@${jump.host}:${jump.port} -p $remotePort codespace@127.0.0.1 -D $localPort -N"
+    } else "请选择跳板"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Codespace 反代出口") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(target.title, fontWeight = FontWeight.SemiBold)
+                Text("通过 gh 在 Codespace 内启动 ssh -R，把 Codespace:2222 反代到跳板；之后本机经跳板连接。", color = Gray, fontSize = 10.sp)
+                JumpPicker(vm, jumpId) { jumpId = it }
+                OutlinedTextField(remotePort, { remotePort = it.filter { c -> c.isDigit() }.take(5) },
+                    label = { Text("跳板反代端口", fontSize = 10.sp) }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                OutlinedTextField(localPort, { localPort = it.filter { c -> c.isDigit() }.take(5) },
+                    label = { Text("本机 SOCKS5 端口", fontSize = 10.sp) }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                Text("连接命令：", color = Gray, fontSize = 10.sp)
+                Text(command, color = Accent, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Text("注意：Codespace 休眠或重启后反代失效；实验功能。", color = Gray, fontSize = 9.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = jump != null,
+                onClick = {
+                    vm.startCodespaceReverseProxy(
+                        id = target.proxyId,
+                        title = target.title,
+                        codespace = target.codespace,
+                        jumpId = jumpId,
+                        remotePort = remotePort.toIntOrNull()?.coerceIn(1024, 65535) ?: 22022,
+                        localPort = localPort.toIntOrNull()?.coerceIn(1024, 65535) ?: 1090,
+                    )
+                    onDismiss()
+                }
+            ) { Text("启动反代") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 @Composable

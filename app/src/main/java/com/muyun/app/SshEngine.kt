@@ -218,6 +218,19 @@ class SshEngine(private val ctx: Context) {
         client = c
     }
 
+
+    /** 经跳板连接，并使用指定私钥认证（Codespaces 反代出口用） */
+    fun connectViaKey(jump: SshEngine, host: String, port: Int, user: String, keyFile: File) {
+        val jumpClient = jump.client ?: error("跳板未连接")
+        val direct: DirectConnection = jumpClient.newDirectConnection(host, port)
+        val c = newClient()
+        c.connectTimeout = 25_000
+        c.connectVia(direct)
+        optimize(c)
+        c.authPublickey(user, PKCS8KeyFile().apply { init(keyFile) })
+        client = c
+    }
+
     /** 降低延迟：关闭 Nagle、开启心跳、启用压缩 */
     private fun optimize(c: SSHClient) {
         runCatching {

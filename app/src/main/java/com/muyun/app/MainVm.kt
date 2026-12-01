@@ -1513,17 +1513,18 @@ class MainVm(app: Application) : AndroidViewModel(app) {
     }
 
     /** 为幽径获取可复用的跳板 SSH 引擎，并增加引用计数 */
-    private fun acquireProxyJump(e: Entry): SshEngine {
-        val id = e.jumpId
-        if (id.isBlank()) error("未配置跳板")
-        val jh = cfg.jumpHosts.firstOrNull { it.id == id } ?: error("跳板不存在")
+    private fun acquireJumpEngine(jumpId: String): SshEngine {
+        if (jumpId.isBlank()) error("未配置跳板")
+        val jh = cfg.jumpHosts.firstOrNull { it.id == jumpId } ?: error("跳板不存在")
         // 复用现有跳板隧道（含健康检查和重试）
-        jumpProxyById(id) ?: error("跳板不可用：${jh.label.ifBlank { jh.host }}")
-        val engine = jumpTunnels[id]?.engine ?: error("跳板隧道未建立")
-        proxyJumpRefs[id] = (proxyJumpRefs[id] ?: 0) + 1
-        diag("幽径绑定跳板：${jh.label.ifBlank { jh.host }} refs=${proxyJumpRefs[id]}")
+        jumpProxyById(jumpId) ?: error("跳板不可用：${jh.label.ifBlank { jh.host }}")
+        val engine = jumpTunnels[jumpId]?.engine ?: error("跳板隧道未建立")
+        proxyJumpRefs[jumpId] = (proxyJumpRefs[jumpId] ?: 0) + 1
+        diag("幽径绑定跳板：${jh.label.ifBlank { jh.host }} refs=${proxyJumpRefs[jumpId]}")
         return engine
     }
+
+    private fun acquireProxyJump(e: Entry): SshEngine = acquireJumpEngine(e.jumpId)
 
     private fun releaseProxyJump(id: String?) {
         if (id.isNullOrBlank()) return
@@ -2296,6 +2297,95 @@ class MainVm(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    /**
+     * Codespaces 反代出口（实验）：
+     *  1. 把本机公钥装进 relay 的 authorized_keys
+     *  2. 通过 gh codespace ssh 在 Codespace 内启动 ssh -R
+     *     Codespace:2222 -> relay:127.0.0.1:remotePort
+     *  3. 本机经 relay 的 direct-tcpip 连 remotePort，再用 Codespace 私钥认证
+     *  4. 在本地启动 SOCKS5
+     */
+    fun startCodespaceReverseProxy(
+        id: String,
+        title: String,
+        codespace: String,
+        jumpId: String,
+        remotePort: Int,
+        localPort: Int,
+    ) {
+        if (isProxyRunning(id)) return
+        val app = getApplication<Application>()
+        val jump = cfg.jumpHosts.firstOrNull { it.id == jumpId }
+        if (jump == null) {
+            proxies = proxies + (id to ProxyInfo(localPort, false, "失败", error = "未选择跳板"))
+            return
+        }
+        val entryId = id.substringBefore("|")
+        val token = entry(entryId)?.secret ?: ""
+        proxies = proxies + (id to ProxyInfo(localPort, false, "反代启动中…"))
+        viewModelScope.launch(Dispatchers.IO) {
+            val engine = SshEngine(app)
+            var acquiredJumpId: String? = null
+            try {
+                val keyFile = Keys.ensure(app)
+                val pub = java.io.File(keyFile.parentFile, "id_rsa.pub").readText().trim()
+                // 1. relay 授权本机公钥（幂等）
+                val relayAdmin = SshEngine(app)
+                try {
+                    relayAdmin.connectPlain(jump.host, jump.port, jump.user, jump.password.takeIf { it.isNotBlank() })
+                    relayAdmin.exec(
+                        "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && " +
+                            "grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys; echo XP_KEY_OK",
+                        20000
+                    )
+                } finally { runCatching { relayAdmin.close() } }
+
+                // 2. Codespace 内启动反向隧道
+                val b64 = android.util.Base64.encodeToString(keyFile.readBytes(), android.util.Base64.NO_WRAP)
+                val relayDest = shQuote("${jump.user}@${jump.host}")
+                val script = """
+                    set -e
+                    mkdir -p ~/.ssh
+                    base64 -d > ~/.ssh/xp_relay_key <<'EOS'
+                    $b64
+                    EOS
+                    chmod 600 ~/.ssh/xp_relay_key
+                    pkill -f 'xp-codespace-relay' 2>/dev/null || true
+                    nohup sh -c 'while true; do ssh -N -R 127.0.0.1:$remotePort:127.0.0.1:2222 -i "${'$'}HOME/.ssh/xp_relay_key" -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -o BatchMode=yes -p ${jump.port} $relayDest; sleep 5; done' > /tmp/xp-codespace-relay.log 2>&1 &
+                    sleep 2
+                    echo XP_REVERSE_STARTED
+                    tail -5 /tmp/xp-codespace-relay.log 2>/dev/null || true
+                """.trimIndent()
+                val out = Gh.runScript(app, token, keyFile, codespace, script)
+                diag("codespace 反代启动: ${out.take(300)}")
+                if (!out.contains("XP_REVERSE_STARTED")) error("反代启动失败：${out.take(180)}")
+
+                // 3. relay -> Codespace sshd
+                val jumpEngine = acquireJumpEngine(jump.id)
+                acquiredJumpId = jump.id
+                proxyJumpUsed[id] = jump.id
+                engine.connectViaKey(jumpEngine, "127.0.0.1", remotePort, "codespace", keyFile)
+
+                // 4. 本地 SOCKS5
+                val socks = Socks5Server(localPort, engine)
+                socks.start()
+                runtimes[id] = engine to socks
+                proxyJumpUsed[id] = jump.id
+                syncService()
+                val ip = runCatching { exitIp(localPort) }.getOrNull()
+                proxies = proxies + (id to ProxyInfo(localPort, true, "反代运行中", exitIp = ip))
+            } catch (t: Throwable) {
+                runCatching { engine.close() }
+                proxyJumpUsed.remove(id)
+                releaseProxyJump(acquiredJumpId)
+                proxies = proxies + (id to ProxyInfo(localPort, false, "失败", error = t.message))
+                diag("codespace 反代失败: ${t.javaClass.simpleName}: ${t.message}")
+            }
+        }
+    }
+
+    private fun shQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
     /** 测延迟 + 下行速度（走该 SOCKS5） */
     fun testProxy(id: String) {

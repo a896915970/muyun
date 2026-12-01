@@ -106,6 +106,7 @@
 
 - 每台云机可开一个 SOCKS5 隧道，走 SSH `direct-tcpip`
 - 可在幽径直接选择跳板，形成 **跳板(relay) → 云机(exit)** 双跳，出口 IP 为云机
+- Codespaces 实验反代：通过 `gh codespace ssh` 在 Codespace 内启动 `ssh -R`，把 Codespace sshd 暴露到跳板，再由牧云经跳板连接并开 SOCKS5
 - 端口可自定义并**记忆**
 - 出口 IP / 延迟 / 带宽测速
 - **代理与跳板同机时，自动暂停状态轮询**，避免抢上行带宽

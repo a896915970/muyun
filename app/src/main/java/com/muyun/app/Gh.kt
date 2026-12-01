@@ -50,6 +50,23 @@ object Gh {
         "gh 执行失败: ${t.message}"
     }
 
+
+    /** 执行 gh codespace ssh，并把脚本从 stdin 送进 Codespace；用于启动反向隧道 */
+    fun runScript(ctx: Context, token: String, keyFile: File, codespace: String, script: String): String = try {
+        val p = ProcessBuilder(
+            bin(ctx).absolutePath, "codespace", "ssh", "-c", codespace,
+            "--", "-i", keyFile.absolutePath, "bash", "-s"
+        ).apply { environment().putAll(env(ctx, token)) }
+            .redirectErrorStream(true)
+            .start()
+        p.outputStream.use { it.write(script.toByteArray(Charsets.UTF_8)); it.flush() }
+        val out = p.inputStream.bufferedReader().readText().trim()
+        val code = p.waitFor()
+        if (out.isBlank()) "gh exit=$code" else "$out\ngh exit=$code"
+    } catch (t: Throwable) {
+        "gh 执行失败: ${t.message}"
+    }
+
     /** 自检：返回 gh 版本或错误 */
     fun selfCheck(ctx: Context): String = try {
         val p = ProcessBuilder(bin(ctx).absolutePath, "--version")
